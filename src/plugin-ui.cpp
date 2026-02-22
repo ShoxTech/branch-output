@@ -184,6 +184,7 @@ void BranchOutputFilter::getDefaults(obs_data_t *defaults)
     obs_data_set_default_bool(defaults, "keep_output_base_resolution", false);
     obs_data_set_default_bool(defaults, "suspend_recording_when_source_collapsed", false);
     obs_data_set_default_string(defaults, "rec_muxer_custom", mux);
+    obs_data_set_default_bool(defaults, "replay_buffer_enabled", false);
 
     auto path = getProfileRecordingPath(config);
     obs_data_set_default_string(defaults, "path", path);
@@ -433,6 +434,11 @@ void BranchOutputFilter::addStreamGroup(obs_properties_t *props)
         streamGroup, "keep_output_base_resolution", obs_module_text("KeepOutputBaseResolution")
     );
     obs_property_set_long_description(keepOutputBaseResolution, obs_module_text("KeepOutputBaseResolutionNote"));
+
+    // Add gap line
+    obs_properties_add_text(streamGroup, "replay_buffer_group", "", OBS_TEXT_INFO);
+
+    obs_properties_add_bool(streamGroup, "replay_buffer_enabled", obs_module_text("ReplayBufferEnabled"));
 
     obs_properties_add_group(props, "stream", obs_module_text("Stream"), OBS_GROUP_NORMAL, streamGroup);
 }
