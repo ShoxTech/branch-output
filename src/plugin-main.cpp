@@ -54,6 +54,8 @@ BranchOutputFilter::BranchOutputFilter(obs_data_t *settings, obs_source_t *sourc
       initialized(false),
       recordingActive(false),
       recordingPending(false),
+      replayBufferActive(false),
+      replayBufferOutput(nullptr),
       storedSettingsRev(0),
       activeSettingsRev(0),
       intervalTimer(nullptr),
@@ -104,7 +106,8 @@ BranchOutputFilter::BranchOutputFilter(obs_data_t *settings, obs_source_t *sourc
     }
 
     // Fiter activate immediately when "server" or "stream_recording" is exists.
-    initialized = countEnabledStreamings(settings) > 0 || obs_data_get_bool(settings, "stream_recording");
+    initialized = countEnabledStreamings(settings) > 0 || obs_data_get_bool(settings, "stream_recording") ||
+                  obs_data_get_bool(settings, "replay_buffer_enabled");
 
     obs_log(LOG_INFO, "%s: BranchOutputFilter created", qUtf8Printable(name));
 }
@@ -272,9 +275,28 @@ void BranchOutputFilter::stopRecordingOutput()
     }
 }
 
+void BranchOutputFilter::stopReplayBufferOutput()
+{
+    pthread_mutex_lock(&outputMutex);
+    {
+        OBSMutexAutoUnlock locked(&outputMutex);
+
+        if (replayBufferOutput && replayBufferActive) {
+            obs_output_stop(replayBufferOutput);
+        }
+        replayBufferOutput = nullptr;
+
+        if (replayBufferActive) {
+            replayBufferActive = false;
+            obs_log(LOG_INFO, "%s: Stopping replay buffer output succeeded", qUtf8Printable(name));
+        }
+    }
+}
+
 void BranchOutputFilter::stopOutput()
 {
     stopRecordingOutput();
+    stopReplayBufferOutput();
 
     pthread_mutex_lock(&outputMutex);
     {
@@ -700,6 +722,68 @@ void BranchOutputFilter::createAndStartRecordingOutput(obs_data_t *settings)
     }
 }
 
+void BranchOutputFilter::createAndStartReplayBufferOutput(obs_data_t *settings)
+{
+    if (!videoEncoder) {
+        return;
+    }
+
+    OBSDataAutoRelease replayBufferSettings = createRecordingSettings(settings, true);
+    replayBufferOutput = obs_output_create("replay_buffer", qUtf8Printable(name), replayBufferSettings, nullptr);
+    if (!replayBufferOutput) {
+        obs_log(LOG_ERROR, "%s: Replay buffer output creation failed", qUtf8Printable(name));
+        return;
+    }
+
+    size_t encIndex = 0;
+    for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
+        auto audioContext = &audios[i];
+        if (!audioContext->encoder || !audioContext->recording) {
+            continue;
+        }
+
+        obs_output_set_audio_encoder(replayBufferOutput, audioContext->encoder, encIndex++);
+    }
+
+    if (!encIndex) {
+        // No audio encoder -> fallback first available encoder
+        for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
+            auto audioContext = &audios[i];
+            if (audioContext->encoder) {
+                obs_log(
+                    LOG_WARNING, "%s: No audio encoder selected for replay buffer, using track %d",
+                    qUtf8Printable(name), i + 1
+                );
+                obs_output_set_audio_encoder(replayBufferOutput, audioContext->encoder, encIndex++);
+                break;
+            }
+        }
+        if (!encIndex) {
+            obs_log(LOG_ERROR, "%s: No audio encoder for replay buffer", qUtf8Printable(name));
+            return;
+        }
+    }
+
+    obs_output_set_video_encoder(replayBufferOutput, videoEncoder);
+
+    replayBufferSavedSignal.Connect(
+        obs_output_get_signal_handler(replayBufferOutput), "saved",
+        [](void *_data, calldata_t *) {
+            auto filter = static_cast<BranchOutputFilter *>(_data);
+            obs_log(LOG_INFO, "%s: Replay buffer saved", qUtf8Printable(filter->name));
+        },
+        this
+    );
+
+    // Start replay buffer output
+    if (obs_output_start(replayBufferOutput)) {
+        replayBufferActive = true;
+        obs_log(LOG_INFO, "%s: Starting replay buffer output succeeded", qUtf8Printable(name));
+    } else {
+        obs_log(LOG_ERROR, "%s: Starting replay buffer output failed", qUtf8Printable(name));
+    }
+}
+
 void BranchOutputFilter::startOutput(obs_data_t *settings)
 {
     // Force release references
@@ -710,7 +794,8 @@ void BranchOutputFilter::startOutput(obs_data_t *settings)
         OBSMutexAutoUnlock locked(&outputMutex);
 
         // Abort when obs initializing or filter disabled.
-        if (!obs_initialized() || !obs_source_enabled(filterSource) || countActiveStreamings() > 0 || recordingActive) {
+        if (!obs_initialized() || !obs_source_enabled(filterSource) || countActiveStreamings() > 0 || recordingActive ||
+            replayBufferActive) {
             obs_log(LOG_ERROR, "%s: Ignore unavailable filter", qUtf8Printable(name));
             return;
         }
@@ -729,7 +814,8 @@ void BranchOutputFilter::startOutput(obs_data_t *settings)
         }
 
         // Mandatory paramters
-        if (countEnabledStreamings(settings) == 0 && !obs_data_get_string(settings, "stream_recording")) {
+        if (countEnabledStreamings(settings) == 0 && !obs_data_get_bool(settings, "stream_recording") &&
+            !obs_data_get_bool(settings, "replay_buffer_enabled")) {
             obs_log(LOG_ERROR, "%s: Nothing to do", qUtf8Printable(name));
             return;
         }
@@ -954,6 +1040,11 @@ void BranchOutputFilter::startOutput(obs_data_t *settings)
             }
         }
 
+        //--- Start replay buffer output (if requested) ---//
+        if (isReplayBufferEnabled(settings)) {
+            createAndStartReplayBufferOutput(settings);
+        }
+
         //--- Start streaming output (if requested) ---//
         for (size_t i = 0; i < MAX_SERVICES; i++) {
             startStreamingOutput(i);
@@ -1078,12 +1169,12 @@ void BranchOutputFilter::loadRecently(obs_data_t *settings)
 
 void BranchOutputFilter::restartOutput()
 {
-    if (countActiveStreamings() > 0 || recordingActive) {
+    if (countActiveStreamings() > 0 || recordingActive || replayBufferActive) {
         stopOutput();
     }
 
     OBSDataAutoRelease settings = obs_source_get_settings(filterSource);
-    if (countEnabledStreamings(settings) > 0 || isRecordingEnabled(settings)) {
+    if (countEnabledStreamings(settings) > 0 || isRecordingEnabled(settings) || isReplayBufferEnabled(settings)) {
         startOutput(settings);
     }
 }
@@ -1159,6 +1250,11 @@ bool BranchOutputFilter::isRecordingEnabled(obs_data_t *settings)
     return obs_data_get_bool(settings, "stream_recording");
 }
 
+bool BranchOutputFilter::isReplayBufferEnabled(obs_data_t *settings)
+{
+    return obs_data_get_bool(settings, "replay_buffer_enabled");
+}
+
 bool BranchOutputFilter::isSplitRecordingEnabled(obs_data_t *settings)
 {
     // Split mode will be disabled when some streamings are enabled.
@@ -1200,7 +1296,7 @@ void BranchOutputFilter::onIntervalTimerTimeout()
     auto sourceEnabled = obs_source_enabled(filterSource);
     auto streamingActive = countActiveStreamings() > 0;
 
-    if (!streamingActive && !recordingActive && !recordingPending) {
+    if (!streamingActive && !recordingActive && !recordingPending && !replayBufferActive) {
         // Evaluate start condition
         auto parent = obs_filter_get_parent(filterSource);
         if (!parent || !sourceInFrontend(parent)) {
@@ -1241,6 +1337,7 @@ void BranchOutputFilter::onIntervalTimerTimeout()
         // Evaluate stop or restart condition
         auto streamingAlive = countAliveStreamings() > 0;
         auto recordingAlive = recordingOutput && obs_output_active(recordingOutput);
+        auto replayBufferAlive = replayBufferOutput && obs_output_active(replayBufferOutput);
 
         if (sourceEnabled) {
             if (someStreamingsStarting()) {
@@ -1281,7 +1378,7 @@ void BranchOutputFilter::onIntervalTimerTimeout()
                 return;
             }
 
-            if (streamingAlive || recordingAlive || recordingPending) {
+            if (streamingAlive || recordingAlive || recordingPending || replayBufferAlive) {
                 // Monitoring source
                 auto parent = obs_filter_get_parent(filterSource);
                 auto sourceWidth = obs_source_get_width(parent);
@@ -1375,7 +1472,7 @@ void BranchOutputFilter::onIntervalTimerTimeout()
             }
 
         } else {
-            if (streamingActive || recordingActive || recordingPending) {
+            if (streamingActive || recordingActive || recordingPending || replayBufferActive) {
                 // Clicked filter's "Eye" icon (Hide)
                 onStopOutputGracefully();
                 return;
@@ -1386,8 +1483,9 @@ void BranchOutputFilter::onIntervalTimerTimeout()
 
 void BranchOutputFilter::onStopOutputGracefully()
 {
-    // Stop recording immediately first
+    // Stop recording and replay buffer immediately first
     stopRecordingOutput();
+    stopReplayBufferOutput();
 
     // Lock out other output thread to prevent crash
     pthread_mutex_lock(&pluginMutex);
@@ -1525,6 +1623,24 @@ bool BranchOutputFilter::addChapterToRecording(QString chapterName)
         bool result = proc_handler_call(ph, "add_chapter", &cd);
         calldata_free(&cd);
         return result;
+    }
+}
+
+bool BranchOutputFilter::saveReplayBuffer()
+{
+    pthread_mutex_lock(&outputMutex);
+    {
+        OBSMutexAutoUnlock locked(&outputMutex);
+
+        if (!replayBufferOutput || !replayBufferActive) {
+            return false;
+        }
+
+        proc_handler_t *ph = obs_output_get_proc_handler(replayBufferOutput);
+        calldata_t cd = {0};
+        proc_handler_call(ph, "save", &cd);
+        calldata_free(&cd);
+        return true;
     }
 }
 
@@ -1750,6 +1866,17 @@ void obs_module_post_load()
     qRegisterMetaType<BranchOutputFilter *>();
 
     statusDock = BranchOutputFilter::createOutputStatusDock();
+
+    obs_frontend_add_event_callback(
+        [](enum obs_frontend_event event, void *) {
+            if (event == OBS_FRONTEND_EVENT_REPLAY_BUFFER_SAVED) {
+                if (statusDock) {
+                    statusDock->saveAllReplayBuffers();
+                }
+            }
+        },
+        nullptr
+    );
 }
 
 void obs_module_unload()

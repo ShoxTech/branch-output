@@ -301,6 +301,11 @@ void BranchOutputStatusDock::addFilter(BranchOutputFilter *filter)
         addRow(filter, 0, ROW_OUTPUT_RECORDING, groupIndex++);
     }
 
+    // Replay buffer row
+    if (filter->isReplayBufferEnabled(settings)) {
+        addRow(filter, 0, ROW_OUTPUT_REPLAY_BUFFER, groupIndex++);
+    }
+
     // Streaming rows
     auto serviceCount = (size_t)obs_data_get_int(settings, "service_count");
     for (size_t i = 0; i < MAX_SERVICES && i < serviceCount; i++) {
@@ -476,6 +481,15 @@ void BranchOutputStatusDock::addChapterToRecordingAll()
     }
 }
 
+void BranchOutputStatusDock::saveAllReplayBuffers()
+{
+    foreach (auto row, outputTableRows) {
+        if (row->outputType == ROW_OUTPUT_REPLAY_BUFFER) {
+            row->filter->saveReplayBuffer();
+        }
+    }
+}
+
 void BranchOutputStatusDock::resetStatsAll()
 {
     foreach (auto row, outputTableRows) {
@@ -589,6 +603,9 @@ OutputTableRow::OutputTableRow(
     case ROW_OUTPUT_RECORDING:
         outputName = new RecordingOutputCell(rowId, QTStr("Recording"), filter->filterSource, parent);
         break;
+    case ROW_OUTPUT_REPLAY_BUFFER:
+        outputName = new LabelCell(rowId, QTStr("ReplayBuffer"), parent);
+        break;
     default:
         outputName = new LabelCell(rowId, QTStr("None"), parent);
     }
@@ -665,6 +682,9 @@ void OutputTableRow::update()
     case ROW_OUTPUT_RECORDING:
         output = filter->recordingOutput.Get();
         break;
+    case ROW_OUTPUT_REPLAY_BUFFER:
+        output = filter->replayBufferOutput.Get();
+        break;
     default:
         output = nullptr;
         break;
@@ -729,6 +749,15 @@ void OutputTableRow::update()
                 status->setPauseRecordingButtonShow(!paused && filter->canPauseRecording());
                 status->setUnpauseRecordingButtonShow(paused && filter->canPauseRecording());
                 status->setAddChapterToRecordingButtonShow(filter->canAddChapterToRecording());
+                break;
+            case ROW_OUTPUT_REPLAY_BUFFER:
+                status->setTextValue(QTStr("Status.Active"));
+                status->setTheme("good", "text-success");
+                status->setIconShow(StatusCell::StatusIcon::STATUS_ICON_RECORDING);
+                status->setSplitRecordingButtonShow(false);
+                status->setPauseRecordingButtonShow(false);
+                status->setUnpauseRecordingButtonShow(false);
+                status->setAddChapterToRecordingButtonShow(false);
                 break;
             default:
                 status->setTextValue(QTStr("Status.Inactive"));
@@ -836,6 +865,9 @@ void OutputTableRow::reset()
         break;
     case ROW_OUTPUT_RECORDING:
         output = filter->recordingOutput.Get();
+        break;
+    case ROW_OUTPUT_REPLAY_BUFFER:
+        output = filter->replayBufferOutput.Get();
         break;
     default:
         output = nullptr;

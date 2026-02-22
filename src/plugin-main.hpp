@@ -98,6 +98,11 @@ class BranchOutputFilter : public QObject {
     bool splitRecordingEnabled;
     bool addChapterToRecordingEnabled;
 
+    // Replay buffer context
+    OBSOutputAutoRelease replayBufferOutput;
+    bool replayBufferActive;
+    OBSSignal replayBufferSavedSignal;
+
     // Streaming context
     pthread_mutex_t outputMutex;
     BranchOutputStreamingContext streamings[MAX_SERVICES];
@@ -120,6 +125,9 @@ class BranchOutputFilter : public QObject {
     void stopStreamingOutput(size_t index = 0);
     void createAndStartRecordingOutput(obs_data_t *settings);
     void stopRecordingOutput();
+    void createAndStartReplayBufferOutput(obs_data_t *settings);
+    void stopReplayBufferOutput();
+    bool saveReplayBuffer();
     void reconnectStreamingOutput(size_t index = 0);
     void restartRecordingOutput();
     void loadProfile(obs_data_t *settings);
@@ -133,6 +141,7 @@ class BranchOutputFilter : public QObject {
     bool hasEnabledStreamings(obs_data_t *settings);
     bool isStreamingEnabled(obs_data_t *settings, size_t index = 0);
     bool isRecordingEnabled(obs_data_t *settings);
+    bool isReplayBufferEnabled(obs_data_t *settings);
     bool isSplitRecordingEnabled(obs_data_t *settings);
     bool canPauseRecording();
     bool canAddChapterToRecording();

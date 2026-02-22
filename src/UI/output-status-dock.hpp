@@ -181,6 +181,7 @@ enum RowOutputType {
     ROW_OUTPUT_NONE = 0,
     ROW_OUTPUT_STREAMING = 1,
     ROW_OUTPUT_RECORDING = 2,
+    ROW_OUTPUT_REPLAY_BUFFER = 3,
 };
 
 class BranchOutputStatusDock : public QFrame {
@@ -251,6 +252,7 @@ public slots:
     void pauseRecordingAll();
     void unpauseRecordingAll();
     void addChapterToRecordingAll();
+    void saveAllReplayBuffers();
     void resetStatsAll();
     void sort();
 
